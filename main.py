@@ -8,6 +8,7 @@ matched him with his wife.
 
 import os
 import sys
+import unicodedata
 
 # The one subject line this entry submits. It is deliberately short
 # enough to read in a single breath, and the turn lands on the last
@@ -31,6 +32,24 @@ def validate(line: str) -> str:
         raise ValueError("entry must be a single line")
     if line != line.strip():
         raise ValueError("entry must not have leading or trailing space")
+    # Reject anything a plain-text judge could misread or hide: control
+    # characters (incl. tab/DEL), format characters such as zero-width
+    # joiners and the BOM, surrogates, and private-use code points.
+    # The only whitespace allowed inside the line is a single ASCII
+    # space, so the rendered subject can never differ from the bytes.
+    for char in line:
+        if char == " ":
+            continue
+        if char.isspace():
+            raise ValueError(
+                f"entry must use plain spaces only, got U+{ord(char):04X}"
+            )
+        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co"):
+            raise ValueError(
+                f"entry contains a non-printing character U+{ord(char):04X}"
+            )
+    if "  " in line:
+        raise ValueError("entry must not contain consecutive spaces")
     if not line.strip():
         raise ValueError("entry must not be only white space")
     if not MIN_CHARS <= len(line) <= MAX_CHARS:
@@ -38,8 +57,14 @@ def validate(line: str) -> str:
             f"entry must be {MIN_CHARS} to {MAX_CHARS} characters, "
             f"got {len(line)}"
         )
-    # The gate reads the file as UTF-8, so prove it encodes cleanly.
-    line.encode("utf-8")
+    # The gate reads the file as UTF-8, so prove it encodes cleanly
+    # and round-trips back to exactly the same text (no BOM, no
+    # lossy substitution).
+    encoded = line.encode("utf-8", errors="strict")
+    if encoded.decode("utf-8", errors="strict") != line:
+        raise ValueError("entry does not round-trip through UTF-8")
+    if encoded.startswith(b"\xef\xbb\xbf"):
+        raise ValueError("entry must not start with a UTF-8 BOM")
     return line
 
 
@@ -57,6 +82,12 @@ def main() -> int:
     # text is byte-for-byte the subject line above.
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write(line)
+    # Read the file back as raw bytes and fail loudly if what landed
+    # on disk is not byte-for-byte the validated line (e.g. a stray
+    # trailing newline added by a future edit).
+    with open(path, "rb") as handle:
+        if handle.read() != line.encode("utf-8"):
+            raise OSError(f"written entry at {path} does not match the line")
     print(line)
     return 0
 
